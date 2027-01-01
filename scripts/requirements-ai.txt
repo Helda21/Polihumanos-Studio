@@ -1,0 +1,8 @@
+# Local-only runtime for the Polihumanos Local AI Engine.
+# Python 3.12 is intentionally isolated in .venv-ai; Python 3.14 remains untouched.
+kokoro-onnx==0.6.1
+onnxruntime==1.32.0
+numpy==2.5.5
+soundfile==0.14.0
+fastapi==0.162.2
+uvicorn==0.40.0

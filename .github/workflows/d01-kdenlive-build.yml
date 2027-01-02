@@ -130,11 +130,7 @@ jobs:
             if (-not (Get-Command craft -ErrorAction SilentlyContinue)) {
               throw 'Craft command was not provided by the isolated Craft environment'
             }
-            $settingsPath = Join-Path $craftRoot 'etc\CraftSettings.ini'
-            $settingsLines = [System.Collections.Generic.List[string]]::new()
-            foreach ($line in Get-Content -LiteralPath $settingsPath) {
-              [void]$settingsLines.Add($line)
-            }
+                        $settingsPath = Join-Path $craftRoot 'etc\CraftSettings.ini'
             $usedDriveLetters = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name.ToUpperInvariant() })
             $availableShortPathDrive = @('Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q') |
               Where-Object { $_ -notin $usedDriveLetters } |
@@ -142,19 +138,14 @@ jobs:
             if (-not $availableShortPathDrive) {
               throw 'No unused drive letter is available for Craft ShortPath'
             }
-            $shortPathStart = -1
-            for ($i = 0; $i -lt $settingsLines.Count; $i++) {
-              if ($settingsLines[$i].Trim() -eq '[ShortPath]') {
-                $shortPathStart = $i
-                break
-              }
+            $settingsText = Get-Content -LiteralPath $settingsPath -Raw
+            $drivePattern = '(?m)^\s*#?\s*DriveLetter\s*='
+            if ($settingsText -notmatch $drivePattern) {
+              throw 'CraftSettings.ini is missing the ShortPath DriveLetter setting'
             }
-            if ($shortPathStart -lt 0) {
-              throw 'CraftSettings.ini is missing the [ShortPath] section'
-            }
-            $shortPathEnd = $settingsLines.Count
-            for ($i = $shortPathStart + 1; $i -lt $settingsLines.Count; $i++) {
-              if ($settingsLines[$i].Trim() -match '^\[.+\]            $common = @(
+            $settingsText = [regex]::Replace(
+              $settingsText,
+              '(?m)^\s*#?\s*DriveLetter\s*=.*            $common = @(
               '--target', $target,
               '--ci-mode',
               '--buildtype', 'Release',
@@ -216,30 +207,12 @@ jobs:
             desktop-build/d01/logs/**
           if-no-files-found: warn
           retention-days: 1
-) {
-                $shortPathEnd = $i
-                break
-              }
-            }
-            $driveLineIndex = -1
-            for ($i = $shortPathStart + 1; $i -lt $shortPathEnd; $i++) {
-              if ($settingsLines[$i] -match '^\s*#?\s*DriveLetter\s*=') {
-                $driveLineIndex = $i
-                break
-              }
-            }
-            $driveSetting = "DriveLetter = ${availableShortPathDrive}:/"
-            if ($driveLineIndex -ge 0) {
-              $settingsLines[$driveLineIndex] = $driveSetting
-            } else {
-              $settingsLines.Insert($shortPathEnd, $driveSetting)
-            }
-            [System.IO.File]::WriteAllText(
-              $settingsPath,
-              [string]::Join([System.Environment]::NewLine, $settingsLines.ToArray()) + [System.Environment]::NewLine,
-              [System.Text.UTF8Encoding]::new($false)
+,
+              "DriveLetter = $($availableShortPathDrive):/",
+              1
             )
-            Write-Output "Craft ShortPath drive configured: ${availableShortPathDrive}:/"
+            [System.IO.File]::WriteAllText($settingsPath, $settingsText, [System.Text.UTF8Encoding]::new($false))
+            Write-Output "Craft ShortPath drive configured: $($availableShortPathDrive):/"
             $common = @(
               '--target', $target,
               '--ci-mode',

@@ -217,7 +217,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Release SnoreToast image creation failed with exit $LASTEXITCODE" }
             $actualSnoretoastOutput = craft @($snoretoastCommon + @('--get', 'imageDir()', 'dev-utils/snoretoast')) | Out-String
             $actualSnoretoastExit = $LASTEXITCODE
-            $actualSnoretoastImage = ($actualSnoretoastOutput -split '\\r?\\n' |
+            $actualSnoretoastImage = ($actualSnoretoastOutput -split '\r?\n' |
               Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
             if ($actualSnoretoastExit -ne 0 -or
                 -not (Test-Path -LiteralPath $actualSnoretoastImage -PathType Container) -or

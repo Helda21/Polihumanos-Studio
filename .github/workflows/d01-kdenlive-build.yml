@@ -65,8 +65,8 @@ jobs:
           if ($head -ne '21698b5ea67adb8276dc8223ed6d448bcde3750e') {
             throw "Unexpected Kdenlive HEAD: $head"
           }
-          if (-not (Test-Path -LiteralPath (Join-Path $source 'src\CMakeLists.txt'))) {
-            throw 'Expected Kdenlive src\CMakeLists.txt is missing'
+          if (-not (Test-Path -LiteralPath (Join-Path $source 'CMakeLists.txt'))) {
+            throw 'Expected Kdenlive root CMakeLists.txt is missing'
           }
           "Kdenlive HEAD: $head" | Tee-Object -FilePath (Join-Path $root 'logs\source-verification.txt')
 
@@ -156,10 +156,10 @@ jobs:
               '--buildtype', 'Release',
               '--options', '[Compile]Jobs=2',
               '--options', '[CodeSigning]Enabled=False',
-              '--options', "kdenlive.srcDir=$source\src"
+              '--options', "kdenlive.srcDir=$source"
             )
             Write-Output "Craft target: $target"
-            Write-Output "Source directory: $source\src"
+            Write-Output "Source directory: $source"
             Write-Output 'Installing required dependencies through Craft binary cache when available'
             craft @($common + @('--install-deps', 'kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Craft dependency installation failed with exit $LASTEXITCODE" }

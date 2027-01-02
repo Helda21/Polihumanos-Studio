@@ -180,7 +180,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "NSIS preparation failed with exit $LASTEXITCODE" }
             # Craft stages the MinGW toolchain/runtime as MinSizeRel during the app dependency pass.
             # Re-resolve that runtime closure as Release so the packager sees images matching the other Release dependencies.
-            $toolchainTarget = '14.2.0'
+            $toolchainTarget = '14.2.0-2'
             $toolchainCommon = @(
               '--target', $toolchainTarget,
               '--ci-mode',

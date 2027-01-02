@@ -208,7 +208,11 @@ jobs:
               throw "Craft did not create the exact Release MinGW image. Parsed path: $actualToolchainImage; output: $actualToolchainOutput"
             }
             Write-Output "Verified exact Release MinGW image: $actualToolchainImage"
-            if (-not (Test-Path -LiteralPath $expectedToolchainImage)) {
+            $expectedToolchainFull = [System.IO.Path]::GetFullPath($expectedToolchainImage).TrimEnd('\')
+            $actualToolchainFull = [System.IO.Path]::GetFullPath($actualToolchainImage).TrimEnd('\')
+            if ([string]::Equals($expectedToolchainFull, $actualToolchainFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+              Write-Output "Craft expected and actual Release MinGW image paths match: $actualToolchainFull"
+            } elseif (-not (Test-Path -LiteralPath $expectedToolchainImage)) {
               $expectedParent = Split-Path -Parent $expectedToolchainImage
               New-Item -ItemType Directory -Path $expectedParent -Force | Out-Null
               New-Item -ItemType Junction -Path $expectedToolchainImage -Target $actualToolchainImage | Out-Null

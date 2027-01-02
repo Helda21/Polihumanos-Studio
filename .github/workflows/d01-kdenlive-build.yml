@@ -192,6 +192,14 @@ jobs:
             Write-Output "Preparing Release MinGW toolchain image for target $toolchainTarget"
             craft @($toolchainCommon + @('dev-utils/mingw-w64'))
             if ($LASTEXITCODE -ne 0) { throw "Release MinGW package image creation failed with exit $LASTEXITCODE" }
+            $actualToolchainOutput = craft @($toolchainCommon + @('--get', 'imageDir()', 'dev-utils/mingw-w64')) | Out-String
+            $actualToolchainExit = $LASTEXITCODE
+            $actualToolchainImage = ($actualToolchainOutput -split '\r?\n' |
+              Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
+            if ($actualToolchainExit -ne 0 -or -not (Test-Path -LiteralPath $actualToolchainImage -PathType Container)) {
+              throw "Craft did not create the exact Release MinGW image. Parsed path: $actualToolchainImage; output: $actualToolchainOutput"
+            }
+            Write-Output "Verified exact Release MinGW image: $actualToolchainImage"
             # Let Craft report the exact missing image path, then alias only the known
             # base MinGW path to the verified 14.2.0-2 image. The first package attempt
             # fails before writing output when this compatibility alias is needed.

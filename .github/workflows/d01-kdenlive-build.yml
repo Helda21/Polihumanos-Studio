@@ -167,7 +167,16 @@ jobs:
             craft @($common + @('--no-cache', 'kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Kdenlive build failed with exit $LASTEXITCODE" }
             Write-Output 'Preparing unsigned Windows package (no signing or release)'
-            craft @($common + @('--update', 'nsis'))
+            $nsisTarget = '3.13'
+            $nsisCommon = @(
+              '--target', $nsisTarget,
+              '--ci-mode',
+              '--buildtype', 'Release',
+              '--options', '[Compile]Jobs=2',
+              '--options', '[CodeSigning]Enabled=False'
+            )
+            Write-Output "NSIS target: $nsisTarget"
+            craft @($nsisCommon + @('--update', 'nsis'))
             if ($LASTEXITCODE -ne 0) { throw "NSIS preparation failed with exit $LASTEXITCODE" }
             craft @($common + @('--package', 'kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
@@ -186,6 +195,7 @@ jobs:
               kdenliveCommit = '21698b5ea67adb8276dc8223ed6d448bcde3750e'
               craftCommit = 'c36b04b18e2b1b36744e8695852c8c07a375545d'
               craftTarget = $target
+              nsisTarget = $nsisTarget
               buildType = 'Release'
               signing = $false
               installer = $file.Name

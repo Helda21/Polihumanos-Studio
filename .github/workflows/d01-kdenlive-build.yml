@@ -178,18 +178,20 @@ jobs:
             Write-Output "NSIS target: $nsisTarget"
             craft @($nsisCommon + @('--update', 'nsis'))
             if ($LASTEXITCODE -ne 0) { throw "NSIS preparation failed with exit $LASTEXITCODE" }
-            # Craft's runtime dependency images for MinGW are installed as MinSizeRel.
-            # Package those dependency images with the same type, while the app remains Release.
-            $packageCommon = @(
-              '--target', $target,
+            # Craft stages the MinGW toolchain/runtime as MinSizeRel during the app dependency pass.
+            # Re-resolve that runtime closure as Release so the packager sees images matching the other Release dependencies.
+            $toolchainTarget = '14.2.0'
+            $toolchainCommon = @(
+              '--target', $toolchainTarget,
               '--ci-mode',
-              '--buildtype', 'MinSizeRel',
+              '--buildtype', 'Release',
               '--options', '[Compile]Jobs=2',
-              '--options', '[CodeSigning]Enabled=False',
-              '--options', "kdenlive.srcDir=$source"
+              '--options', '[CodeSigning]Enabled=False'
             )
-            Write-Output 'Packaging dependency images with Craft MinSizeRel'
-            craft @($packageCommon + @('--package', 'kdenlive'))
+            Write-Output "Preparing Release MinGW runtime images for target $toolchainTarget"
+            craft @($toolchainCommon + @('--install-deps', 'dev-utils/mingw-w64'))
+            if ($LASTEXITCODE -ne 0) { throw "Release MinGW runtime preparation failed with exit $LASTEXITCODE" }
+            craft @($common + @('--package', 'kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
             $packageDir = Join-Path $craftRoot 'tmp'
             $installer = Get-ChildItem -LiteralPath $packageDir -Filter '*.exe' -File -Recurse |
@@ -208,7 +210,8 @@ jobs:
               craftTarget = $target
               nsisTarget = $nsisTarget
               buildType = 'Release'
-              packageDependencyBuildType = 'MinSizeRel'
+              packageDependencyBuildType = 'Release'
+              toolchainTarget = $toolchainTarget
               signing = $false
               installer = $file.Name
               sizeBytes = [int64]$file.Length

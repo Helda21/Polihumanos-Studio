@@ -1,0 +1,120 @@
+name: D01 Kdenlive portable package recovery (reuse run 25 stage)
+
+on:
+  push:
+    branches:
+      - codex/d01-kdenlive-build
+    paths:
+      - .github/workflows/d01-kdenlive-portable-package-recovery.yml
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: d01-kdenlive-package-recovery-run25
+  cancel-in-progress: false
+
+jobs:
+  package-fixture-test:
+    name: Portable packager fixture gate
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the package helper
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Test ZIP, path safety and launcher with synthetic data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $helper = Join-Path $env:GITHUB_WORKSPACE '.github\scripts\d01-package-portable.ps1'
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($helper,[ref]$tokens,[ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) { $parseErrors | Format-List | Out-String | Write-Output; throw 'Portable helper parse failed' }
+          $fixtureRoot = Join-Path $env:RUNNER_TEMP 'D01 package recovery fixture with spaces'
+          if (Test-Path -LiteralPath $fixtureRoot) { throw "Refusing to reuse fixture path: $fixtureRoot" }
+          $stageRoot = Join-Path $fixtureRoot 'synthetic stage'
+          $portableName = 'Kdenlive-26.12.0-Windows-x64-Portable'
+          $portableRoot = Join-Path $stageRoot $portableName
+          New-Item -ItemType Directory -Path (Join-Path $portableRoot 'bin'),(Join-Path $portableRoot 'mingw64\bin'),(Join-Path $portableRoot 'lib') | Out-Null
+          [IO.File]::WriteAllText((Join-Path $portableRoot 'bin\kdenlive.exe'),'synthetic executable fixture',[Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText((Join-Path $portableRoot 'mingw64\bin\libgcc_s_seh-1.dll'),'synthetic runtime fixture',[Text.Encoding]::ASCII)
+          $files = @(Get-ChildItem -LiteralPath $portableRoot -File -Recurse | ForEach-Object {
+            $relative = $_.FullName.Substring($portableRoot.TrimEnd([IO.Path]::DirectorySeparatorChar).Length+1).Replace('\','/')
+            [pscustomobject]@{ path=$relative; sizeBytes=[int64]$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          } | Sort-Object path)
+          $stageManifest = [ordered]@{ schemaVersion=1; portableRoot=$portableName; kdenliveCommit='21698b5ea67adb8276dc8223ed6d448bcde3750e'; craftCommit='c36b04b18e2b1b36744e8695852c8c07a375545d'; files=$files }
+          [IO.File]::WriteAllText((Join-Path $stageRoot 'portable-stage-manifest.json'),($stageManifest | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          $out = Join-Path $fixtureRoot 'package output with spaces'
+          $smoke = Join-Path $fixtureRoot 'smoke output with spaces'
+          & $helper -StageRoot $stageRoot -OutputDirectory $out -SmokeDirectory $smoke -SkipStartupSmoke
+          $zip = Join-Path $out 'Kdenlive-26.12.0-Windows-x64-Portable.zip'
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw 'Fixture ZIP missing' }
+          $manifest = Get-Content -LiteralPath (Join-Path $out 'Kdenlive-26.12.0-Windows-x64-Portable.manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.archiveSha256 -ne (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Fixture manifest ZIP digest mismatch' }
+          if ($manifest.launcher -ne 'Kdenlive Portable.cmd' -or $manifest.fileCount -ne 3) { throw 'Fixture launcher or file inventory missing' }
+          Remove-Item -LiteralPath (Join-Path $portableRoot 'Kdenlive Portable.cmd')
+          $badStage = Join-Path $fixtureRoot 'bad hash stage'
+          New-Item -ItemType Directory -Path $badStage | Out-Null
+          foreach ($entry in Get-ChildItem -LiteralPath $stageRoot -Force) { Copy-Item -LiteralPath $entry.FullName -Destination $badStage -Recurse }
+          $badManifestPath = Join-Path $badStage 'portable-stage-manifest.json'
+          $badManifest = Get-Content -LiteralPath $badManifestPath -Raw | ConvertFrom-Json
+          $badManifest.files[0].sha256 = ('0' * 64)
+          [IO.File]::WriteAllText($badManifestPath,($badManifest | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          $rejectedBadHash = $false
+          try { & $helper -StageRoot $badStage -OutputDirectory (Join-Path $fixtureRoot 'bad output') -SmokeDirectory (Join-Path $fixtureRoot 'bad smoke') -SkipStartupSmoke } catch { $rejectedBadHash = $true }
+          if (-not $rejectedBadHash) { throw 'Fixture did not reject altered SHA-256' }
+          $badManifest.portableRoot = '..\escape'
+          [IO.File]::WriteAllText($badManifestPath,($badManifest | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          $rejectedTraversal = $false
+          try { & $helper -StageRoot $badStage -OutputDirectory (Join-Path $fixtureRoot 'traversal output') -SmokeDirectory (Join-Path $fixtureRoot 'traversal smoke') -SkipStartupSmoke } catch { $rejectedTraversal = $true }
+          if (-not $rejectedTraversal) { throw 'Fixture did not reject path traversal' }
+          Write-Output 'Fixture PASS: ZIP integrity, path-with-spaces extraction, launcher inventory, altered-hash rejection and traversal rejection.'
+
+  package-run25-stage:
+    name: Package and smoke-test run 25 stage only
+    needs: package-fixture-test
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Checkout the package helper
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Download preserved stage from run 25
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: d01-kdenlive-portable-stage
+          path: desktop-build/d01/stage
+          repository: Helda21/Polihumanos-Studio
+          run-id: 53320641050
+          github-token: ${{ github.token }}
+
+      - name: Package, verify, extract and smoke-test without rebuilding
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = Join-Path $env:GITHUB_WORKSPACE 'desktop-build\d01'
+          $stageRoot = Join-Path $workspace 'stage'
+          $output = Join-Path $workspace 'artifacts\final'
+          $smoke = Join-Path $env:RUNNER_TEMP 'D01 portable recovery test with spaces'
+          $helper = Join-Path $env:GITHUB_WORKSPACE '.github\scripts\d01-package-portable.ps1'
+          & $helper -StageRoot $stageRoot -OutputDirectory $output -SmokeDirectory $smoke
+          if (-not (Test-Path -LiteralPath (Join-Path $output 'Kdenlive-26.12.0-Windows-x64-Portable.zip') -PathType Leaf)) { throw 'Portable ZIP missing' }
+
+      - name: Preserve package output, including smoke diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d01-kdenlive-portable-package-recovery-run26
+          path: desktop-build/d01/artifacts/final/
+          if-no-files-found: warn
+          retention-days: 1
+

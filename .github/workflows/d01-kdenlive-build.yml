@@ -195,7 +195,7 @@ jobs:
             $imageQueryCommon = @('--ci-mode', '--buildtype', 'Release', '-q', '--get', 'imageDir()')
             $expectedToolchainImage = (craft @($imageQueryCommon + @('dev-utils/mingw-w64')) | Out-String).Trim()
             if ($LASTEXITCODE -ne 0 -or -not $expectedToolchainImage) {
-              throw 'Could not resolve Craft’s expected Release MinGW image path'
+              throw "Could not resolve the expected Release MinGW image path"
             }
             $actualToolchainImage = (craft @($toolchainCommon + @('--get', 'imageDir()', 'dev-utils/mingw-w64')) | Out-String).Trim()
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $actualToolchainImage -PathType Container)) {

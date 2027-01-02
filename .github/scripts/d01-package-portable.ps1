@@ -57,6 +57,15 @@ if (-not (Test-Path -LiteralPath $OutputDirectory)) { New-Item -ItemType Directo
 if (-not (Test-Path -LiteralPath $SmokeDirectory)) { New-Item -ItemType Directory -Path $SmokeDirectory | Out-Null }
 $outFull = [IO.Path]::GetFullPath($OutputDirectory)
 $smokeFull = [IO.Path]::GetFullPath($SmokeDirectory)
+$launcherName = 'Kdenlive Portable.cmd'
+$launcherPath = Join-Path $portableRoot $launcherName
+if (Test-Path -LiteralPath $launcherPath) { throw "Refusing to overwrite launcher in portable stage: $launcherPath" }
+$launcherContent = "@echo off`r`nsetlocal`r`nset `"KDENLIVE_ROOT=%~dp0`"`r`nset `"PATH=%KDENLIVE_ROOT%bin;%KDENLIVE_ROOT%mingw64\bin;%KDENLIVE_ROOT%lib;%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem`"`r`n`"%KDENLIVE_ROOT%bin\kdenlive.exe`" %*`r`nexit /b %errorlevel%`r`n"
+[IO.File]::WriteAllText($launcherPath,$launcherContent,[Text.Encoding]::ASCII)
+$launcherItem = [pscustomobject]@{ path=$launcherName; sizeBytes=[int64](Get-Item -LiteralPath $launcherPath).Length; sha256=(Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+if ($expectedByPath.ContainsKey($launcherName)) { throw "Launcher unexpectedly exists in stage manifest: $launcherName" }
+$expectedByPath.Add($launcherName,$launcherItem)
+$expected = @($expected) + $launcherItem
 $zipName = 'Kdenlive-26.12.0-Windows-x64-Portable.zip'
 $zipPath = Join-Path $outFull $zipName
 $externalManifestPath = Join-Path $outFull 'Kdenlive-26.12.0-Windows-x64-Portable.manifest.json'
@@ -97,46 +106,53 @@ foreach ($item in $expected) {
   if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$item.sha256).ToLowerInvariant()) { throw "Extracted SHA-256 mismatch: $rel" }
 }
 $startup = [ordered]@{ skipped=[bool]$SkipStartupSmoke; versionExitCode=$null; versionOutput=''; processStayedAlive=$null; mainWindowHandle=$null; note='' }
+$startupFailure = $null
 if (-not $SkipStartupSmoke) {
-  $systemPath = "$env:WINDIR\System32;$env:WINDIR;$env:WINDIR\System32\Wbem"
-  $versionInfo = [Diagnostics.ProcessStartInfo]::new()
-  $versionInfo.FileName = $extractedExe
-  $versionInfo.WorkingDirectory = $extractedRoot
-  $versionInfo.UseShellExecute = $false
-  $versionInfo.RedirectStandardOutput = $true
-  $versionInfo.RedirectStandardError = $true
-  $versionInfo.Environment['PATH'] = "$extractedRoot\bin;$systemPath"
-  $versionInfo.ArgumentList.Add('--version')
-  $versionProcess = [Diagnostics.Process]::Start($versionInfo)
-  if (-not $versionProcess.WaitForExit(60000)) { $versionProcess.Kill($true); throw 'Version smoke timed out' }
-  $versionOutput = $versionProcess.StandardOutput.ReadToEnd() + $versionProcess.StandardError.ReadToEnd()
-  $startup.versionExitCode = $versionProcess.ExitCode
-  $startup.versionOutput = $versionOutput.Trim()
-  $versionProcess.Dispose()
-  if ($startup.versionExitCode -ne 0) { throw "Portable --version smoke failed: $($startup.versionExitCode) $($startup.versionOutput)" }
-  $profileRoot = Join-Path $smokeFull 'isolated-user-profile'
-  $appData = Join-Path $profileRoot 'Roaming'
-  $localAppData = Join-Path $profileRoot 'Local'
-  New-Item -ItemType Directory -Path $appData,$localAppData | Out-Null
-  $guiInfo = [Diagnostics.ProcessStartInfo]::new()
-  $guiInfo.FileName = $extractedExe
-  $guiInfo.WorkingDirectory = $extractedRoot
-  $guiInfo.UseShellExecute = $false
-  $guiInfo.Environment['PATH'] = "$extractedRoot\bin;$systemPath"
-  $guiInfo.Environment['APPDATA'] = $appData
-  $guiInfo.Environment['LOCALAPPDATA'] = $localAppData
-  $guiProcess = [Diagnostics.Process]::Start($guiInfo)
-  $startup.processStayedAlive = -not $guiProcess.WaitForExit(20000)
-  if ($guiProcess.HasExited) { throw "Kdenlive exited during startup smoke with code $($guiProcess.ExitCode)" }
-  $guiProcess.Refresh()
-  $startup.mainWindowHandle = [int64]$guiProcess.MainWindowHandle
-  if (-not $guiProcess.CloseMainWindow()) {
-    $guiProcess.Kill($true)
-  } elseif (-not $guiProcess.WaitForExit(10000)) {
-    $guiProcess.Kill($true)
+  try {
+    $systemPath = "$env:WINDIR\System32;$env:WINDIR;$env:WINDIR\System32\Wbem"
+    $portablePath = "$extractedRoot\bin;$extractedRoot\mingw64\bin;$extractedRoot\lib;$systemPath"
+    $versionInfo = [Diagnostics.ProcessStartInfo]::new()
+    $versionInfo.FileName = $extractedExe
+    $versionInfo.WorkingDirectory = $extractedRoot
+    $versionInfo.UseShellExecute = $false
+    $versionInfo.RedirectStandardOutput = $true
+    $versionInfo.RedirectStandardError = $true
+    $versionInfo.Environment['PATH'] = $portablePath
+    $versionInfo.ArgumentList.Add('--version')
+    $versionProcess = [Diagnostics.Process]::Start($versionInfo)
+    if (-not $versionProcess.WaitForExit(60000)) { $versionProcess.Kill($true); throw 'Version smoke timed out' }
+    $versionOutput = $versionProcess.StandardOutput.ReadToEnd() + $versionProcess.StandardError.ReadToEnd()
+    $startup.versionExitCode = $versionProcess.ExitCode
+    $startup.versionOutput = $versionOutput.Trim()
+    $versionProcess.Dispose()
+    if ($startup.versionExitCode -ne 0) { throw "Portable --version smoke failed: $($startup.versionExitCode) $($startup.versionOutput)" }
+    $profileRoot = Join-Path $smokeFull 'isolated-user-profile'
+    $appData = Join-Path $profileRoot 'Roaming'
+    $localAppData = Join-Path $profileRoot 'Local'
+    New-Item -ItemType Directory -Path $appData,$localAppData | Out-Null
+    $guiInfo = [Diagnostics.ProcessStartInfo]::new()
+    $guiInfo.FileName = $extractedExe
+    $guiInfo.WorkingDirectory = $extractedRoot
+    $guiInfo.UseShellExecute = $false
+    $guiInfo.Environment['PATH'] = $portablePath
+    $guiInfo.Environment['APPDATA'] = $appData
+    $guiInfo.Environment['LOCALAPPDATA'] = $localAppData
+    $guiProcess = [Diagnostics.Process]::Start($guiInfo)
+    $startup.processStayedAlive = -not $guiProcess.WaitForExit(20000)
+    if ($guiProcess.HasExited) { throw "Kdenlive exited during startup smoke with code $($guiProcess.ExitCode)" }
+    $guiProcess.Refresh()
+    $startup.mainWindowHandle = [int64]$guiProcess.MainWindowHandle
+    if (-not $guiProcess.CloseMainWindow()) {
+      $guiProcess.Kill($true)
+    } elseif (-not $guiProcess.WaitForExit(10000)) {
+      $guiProcess.Kill($true)
+    }
+    $guiProcess.Dispose()
+    $startup.note = 'Process remained alive for 20 seconds after launch with PATH limited to portable bin, mingw64 bin, lib, and Windows system paths. A zero window handle is not GUI acceptance.'
+  } catch {
+    $startupFailure = $_.Exception.Message
+    $startup.note = "Startup smoke failed: $startupFailure"
   }
-  $guiProcess.Dispose()
-  $startup.note = 'Process remained alive for 20 seconds after launch with PATH limited to the portable bin and Windows system paths. A zero window handle is not GUI acceptance.'
 }
 $zipItem = Get-Item -LiteralPath $zipPath
 $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -150,6 +166,8 @@ $manifest = [ordered]@{
   archive = $zipItem.Name
   archiveSizeBytes = [int64]$zipItem.Length
   archiveSha256 = $zipSha
+  launcher = $launcherName
+  startupFailure = $startupFailure
   fileCount = $expectedByPath.Count
   files = @($expected | ForEach-Object { [ordered]@{ path=$_.path; sizeBytes=[int64]$_.sizeBytes; sha256=$_.sha256 } })
   startupSmoke = $startup
@@ -158,4 +176,5 @@ $manifest = [ordered]@{
 [IO.File]::WriteAllText($externalManifestPath,($manifest | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText($checksumsPath,($zipSha+'  '+$zipName+[Environment]::NewLine),[Text.Encoding]::ASCII)
 Write-Output ($manifest | ConvertTo-Json -Depth 8)
+if ($startupFailure) { throw "Portable startup smoke failed after ZIP integrity checks: $startupFailure" }
 

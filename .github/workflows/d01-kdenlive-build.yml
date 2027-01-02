@@ -192,8 +192,17 @@ jobs:
             Write-Output "Preparing Release MinGW toolchain image for target $toolchainTarget"
             craft @($toolchainCommon + @('dev-utils/mingw-w64'))
             if ($LASTEXITCODE -ne 0) { throw "Release MinGW package image creation failed with exit $LASTEXITCODE" }
-            $imageQueryCommon = @('--ci-mode', '--buildtype', 'Release', '-q', '--get', 'imageDir()')
-            $expectedToolchainOutput = craft @($imageQueryCommon + @('dev-utils/mingw-w64')) | Out-String
+            # Kdenlive's packager expects the blueprint's base MinGW target path (14.2.0),
+            # while the available runtime image is pinned to the concrete cache target (14.2.0-2).
+            $packagerToolchainTarget = '14.2.0'
+            $expectedImageQueryCommon = @(
+              '--target', $packagerToolchainTarget,
+              '--ci-mode',
+              '--buildtype', 'Release',
+              '-q',
+              '--get', 'imageDir()'
+            )
+            $expectedToolchainOutput = craft @($expectedImageQueryCommon + @('dev-utils/mingw-w64')) | Out-String
             $expectedToolchainExit = $LASTEXITCODE
             $expectedToolchainImage = ($expectedToolchainOutput -split '\r?\n' |
               Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()

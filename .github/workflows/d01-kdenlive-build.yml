@@ -122,6 +122,10 @@ jobs:
           $transcript = Join-Path $logs 'craft-build-transcript.txt'
           Start-Transcript -LiteralPath $transcript -Force | Out-Null
           try {
+            # Craft's helper invokes cls; hosted runners have no interactive RawUI cursor.
+            # Keep Craft's environment setup and suppress only that console-clear command.
+            Remove-Item -LiteralPath Alias:cls -ErrorAction SilentlyContinue
+            function cls {}
             . (Join-Path $craftRoot 'craft\craftenv.ps1')
             if (-not (Get-Command craft -ErrorAction SilentlyContinue)) {
               throw 'Craft command was not provided by the isolated Craft environment'
@@ -180,7 +184,7 @@ jobs:
           }
 
       - name: Upload D01 logs and installer (one-day retention)
-        if: \${{ always() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: d01-kdenlive-26.12.0-unsigned

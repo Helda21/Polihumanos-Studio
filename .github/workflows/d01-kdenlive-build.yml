@@ -1,4 +1,4 @@
-name: D01 Kdenlive 26.12.0 baseline build
+name: D01 Kdenlive 26.12.0 portable build
 
 on:
   push:
@@ -8,15 +8,74 @@ on:
       - .github/workflows/d01-kdenlive-build.yml
 
 permissions:
-  contents: none
+  contents: read
 
 concurrency:
   group: d01-kdenlive-26-12-baseline
   cancel-in-progress: false
 
 jobs:
-  build-windows:
-    name: Craft MinGW build (public baseline only)
+  package-fixture-test:
+    name: Portable packaging fixture gate
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Checkout only the D01 helper
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Parse and exercise the portable packager with synthetic data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $helper = Join-Path $env:GITHUB_WORKSPACE '.github\scripts\d01-package-portable.ps1'
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($helper,[ref]$tokens,[ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) { $parseErrors | Format-List | Out-String | Write-Output; throw 'Portable packager PowerShell parse failed' }
+          $fixtureRoot = Join-Path $env:RUNNER_TEMP 'D01 package fixtures with spaces'
+          if (Test-Path -LiteralPath $fixtureRoot) { throw "Refusing to reuse fixture path: $fixtureRoot" }
+          $stageRoot = Join-Path $fixtureRoot 'synthetic stage'
+          $portableName = 'Kdenlive-26.12.0-Windows-x64-Portable'
+          $portableRoot = Join-Path $stageRoot $portableName
+          New-Item -ItemType Directory -Path (Join-Path $portableRoot 'bin'),(Join-Path $portableRoot 'share\mlt') | Out-Null
+          [IO.File]::WriteAllText((Join-Path $portableRoot 'bin\kdenlive.exe'),'synthetic executable fixture',[Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText((Join-Path $portableRoot 'share\mlt\fixture.txt'),'synthetic runtime resource',[Text.Encoding]::ASCII)
+          $files = @(Get-ChildItem -LiteralPath $portableRoot -File -Recurse | ForEach-Object {
+            $relative = $_.FullName.Substring($portableRoot.TrimEnd([IO.Path]::DirectorySeparatorChar).Length+1).Replace('\','/')
+            [pscustomobject]@{ path=$relative; sizeBytes=[int64]$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          } | Sort-Object path)
+          $stageManifest = [ordered]@{ schemaVersion=1; portableRoot=$portableName; kdenliveCommit='21698b5ea67adb8276dc8223ed6d448bcde3750e'; craftCommit='c36b04b18e2b1b36744e8695852c8c07a375545d'; files=$files }
+          $manifestPath = Join-Path $stageRoot 'portable-stage-manifest.json'
+          [IO.File]::WriteAllText($manifestPath,($stageManifest | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          $out = Join-Path $fixtureRoot 'package output with spaces'
+          $smoke = Join-Path $fixtureRoot 'smoke output with spaces'
+          & $helper -StageRoot $stageRoot -OutputDirectory $out -SmokeDirectory $smoke -SkipStartupSmoke
+          $expectedZip = Join-Path $out 'Kdenlive-26.12.0-Windows-x64-Portable.zip'
+          if (-not (Test-Path -LiteralPath $expectedZip -PathType Leaf)) { throw 'Fixture ZIP was not created' }
+          $writtenManifest = Get-Content -LiteralPath (Join-Path $out 'Kdenlive-26.12.0-Windows-x64-Portable.manifest.json') -Raw | ConvertFrom-Json
+          if ($writtenManifest.archiveSha256 -ne (Get-FileHash -LiteralPath $expectedZip -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Fixture output manifest SHA mismatch' }
+          $badStage = Join-Path $fixtureRoot 'bad hash stage'
+          New-Item -ItemType Directory -Path $badStage | Out-Null
+          foreach ($entry in Get-ChildItem -LiteralPath $stageRoot -Force) { Copy-Item -LiteralPath $entry.FullName -Destination $badStage -Recurse }
+          $badManifestPath = Join-Path $badStage 'portable-stage-manifest.json'
+          $badManifest = Get-Content -LiteralPath $badManifestPath -Raw | ConvertFrom-Json
+          $badManifest.files[0].sha256 = ('0' * 64)
+          [IO.File]::WriteAllText($badManifestPath,($badManifest | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          $rejectedBadHash = $false
+          try { & $helper -StageRoot $badStage -OutputDirectory (Join-Path $fixtureRoot 'bad hash output') -SmokeDirectory (Join-Path $fixtureRoot 'bad hash smoke') -SkipStartupSmoke } catch { $rejectedBadHash = $true }
+          if (-not $rejectedBadHash) { throw 'Fixture failed to reject a tampered stage hash' }
+          $badManifest.portableRoot = '..\escape'
+          [IO.File]::WriteAllText($badManifestPath,($badManifest | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          $rejectedTraversal = $false
+          try { & $helper -StageRoot $badStage -OutputDirectory (Join-Path $fixtureRoot 'traversal output') -SmokeDirectory (Join-Path $fixtureRoot 'traversal smoke') -SkipStartupSmoke } catch { $rejectedTraversal = $true }
+          if (-not $rejectedTraversal) { throw 'Fixture failed to reject a path traversal' }
+          Write-Output 'Fixture tests passed: ZIP creation, extraction in a path with spaces, file hashes, tampered hash rejection, traversal rejection.'
+  build-portable:
+    name: Compile and preserve portable runtime stage
+    needs: package-fixture-test
     runs-on: windows-2025
     timeout-minutes: 350
     steps:
@@ -110,7 +169,7 @@ jobs:
           ('Craft root: ' + $craftRoot + $nl + 'MinGW ABI verified: windows-gcc-x86_64') |
             Set-Content -LiteralPath (Join-Path $logs 'craft-bootstrap-verification.txt') -Encoding utf8
 
-      - name: Build and package unsigned Kdenlive
+      - name: Compile and materialize portable runtime stage
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -122,202 +181,176 @@ jobs:
           $transcript = Join-Path $logs 'craft-build-transcript.txt'
           Start-Transcript -LiteralPath $transcript -Force | Out-Null
           try {
-            # Craft's helper invokes cls; hosted runners have no interactive RawUI cursor.
-            # Keep Craft's environment setup and suppress only that console-clear command.
             Remove-Item -LiteralPath Alias:cls -ErrorAction SilentlyContinue
             function cls {}
             . (Join-Path $craftRoot 'craft\craftenv.ps1')
-            if (-not (Get-Command craft -ErrorAction SilentlyContinue)) {
-              throw 'Craft command was not provided by the isolated Craft environment'
-            }
+            if (-not (Get-Command craft -ErrorAction SilentlyContinue)) { throw 'Craft command was not provided by the isolated Craft environment' }
             $settingsPath = Join-Path $craftRoot 'etc\CraftSettings.ini'
             $usedDriveLetters = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name.ToUpperInvariant() })
-            $availableShortPathDrive = @('Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q') |
-              Where-Object { $_ -notin $usedDriveLetters } |
-              Select-Object -First 1
-            if (-not $availableShortPathDrive) {
-              throw 'No unused drive letter is available for Craft ShortPath'
-            }
-            $settingsText = [System.IO.File]::ReadAllText($settingsPath)
+            $availableShortPathDrive = @('Z','Y','X','W','V','U','T','S','R','Q') | Where-Object { $_ -notin $usedDriveLetters } | Select-Object -First 1
+            if (-not $availableShortPathDrive) { throw 'No unused drive letter is available for Craft ShortPath' }
+            $settingsText = [IO.File]::ReadAllText($settingsPath)
             $driveSetting = "DriveLetter = $($availableShortPathDrive):/"
-            if (-not $settingsText.Contains('#DriveLetter = Z:/')) {
-              throw 'CraftSettings.ini does not contain the reviewed default ShortPath entry'
-            }
-            $settingsText = $settingsText.Replace('#DriveLetter = Z:/', $driveSetting)
-            if (-not $settingsText.Contains($driveSetting)) {
-              throw 'Could not configure Craft ShortPath DriveLetter'
-            }
-            [System.IO.File]::WriteAllText($settingsPath, $settingsText, [System.Text.UTF8Encoding]::new($false))
+            if (-not $settingsText.Contains('#DriveLetter = Z:/')) { throw 'CraftSettings.ini does not contain the reviewed default ShortPath entry' }
+            $settingsText = $settingsText.Replace('#DriveLetter = Z:/',$driveSetting)
+            if (-not $settingsText.Contains($driveSetting)) { throw 'Could not configure Craft ShortPath DriveLetter' }
+            [IO.File]::WriteAllText($settingsPath,$settingsText,[Text.UTF8Encoding]::new($false))
             Write-Output "Craft ShortPath drive configured: $($availableShortPathDrive):/"
             $target = '26.12.0'
-            $common = @(
-              '--target', $target,
-              '--ci-mode',
-              '--buildtype', 'Release',
-              '--options', '[Compile]Jobs=2',
-              '--options', '[CodeSigning]Enabled=False',
-              '--options', "kdenlive.srcDir=$source"
-            )
+            $common = @('--target',$target,'--ci-mode','--buildtype','Release','--options','[Compile]Jobs=2','--options','[CodeSigning]Enabled=False','--options',"kdenlive.srcDir=$source")
             Write-Output "Craft target: $target"
             Write-Output "Source directory: $source"
-            Write-Output 'Installing required dependencies through Craft binary cache when available'
-            craft @($common + @('--install-deps', 'kdenlive'))
+            craft @($common + @('--install-deps','kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Craft dependency installation failed with exit $LASTEXITCODE" }
-            Write-Output 'Building pinned Kdenlive source'
-            craft @($common + @('--no-cache', 'kdenlive'))
-            if ($LASTEXITCODE -ne 0) { throw "Kdenlive build failed with exit $LASTEXITCODE" }
-            Write-Output 'Preparing unsigned Windows package (no signing or release)'
-            $nsisTarget = '3.13'
-            $nsisCommon = @(
-              '--target', $nsisTarget,
-              '--ci-mode',
-              '--buildtype', 'Release',
-              '--options', '[Compile]Jobs=2',
-              '--options', '[CodeSigning]Enabled=False'
-            )
-            Write-Output "NSIS target: $nsisTarget"
-            craft @($nsisCommon + @('--update', 'nsis'))
-            if ($LASTEXITCODE -ne 0) { throw "NSIS preparation failed with exit $LASTEXITCODE" }
-            # Craft stages the MinGW toolchain/runtime as MinSizeRel during the app dependency pass.
-            # Re-resolve that runtime closure as Release so the packager sees images matching the other Release dependencies.
+            craft @($common + @('--no-cache','kdenlive'))
+            if ($LASTEXITCODE -ne 0) { throw "Kdenlive source build failed with exit $LASTEXITCODE" }
             $toolchainTarget = '14.2.0-2'
-            $toolchainCommon = @(
-              '--target', $toolchainTarget,
-              '--ignoreInstalled',
-              '--ci-mode',
-              '--buildtype', 'Release',
-              '--options', '[Compile]Jobs=2',
-              '--options', '[CodeSigning]Enabled=False'
-            )
-            Write-Output "Preparing Release MinGW toolchain image for target $toolchainTarget"
+            $toolchainCommon = @('--target',$toolchainTarget,'--ignoreInstalled','--ci-mode','--buildtype','Release','--options','[Compile]Jobs=2','--options','[CodeSigning]Enabled=False')
             craft @($toolchainCommon + @('dev-utils/mingw-w64'))
-            if ($LASTEXITCODE -ne 0) { throw "Release MinGW package image creation failed with exit $LASTEXITCODE" }
-            $actualToolchainOutput = craft @($toolchainCommon + @('--get', 'imageDir()', 'dev-utils/mingw-w64')) | Out-String
-            $actualToolchainExit = $LASTEXITCODE
-            $actualToolchainImage = ($actualToolchainOutput -split '\r?\n' |
-              Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
-            if ($actualToolchainExit -ne 0 -or -not (Test-Path -LiteralPath $actualToolchainImage -PathType Container)) {
-              throw "Craft did not create the exact Release MinGW image. Parsed path: $actualToolchainImage; output: $actualToolchainOutput"
-            }
-            Write-Output "Verified exact Release MinGW image: $actualToolchainImage"
-            # The dependency pass installs SnoreToast as MinSizeRel, but Kdenlive's
-            # Release NSIS package requires the matching Release image. Re-stage the
-            # exact pinned dependency as Release instead of aliasing build types.
+            if ($LASTEXITCODE -ne 0) { throw "Release MinGW image creation failed with exit $LASTEXITCODE" }
+            $toolchainOutput = craft @($toolchainCommon + @('--get','imageDir()','dev-utils/mingw-w64')) | Out-String
+            $toolchainExit = $LASTEXITCODE
+            $toolchainImage = ($toolchainOutput -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
+            if ($toolchainExit -ne 0 -or -not (Test-Path -LiteralPath $toolchainImage -PathType Container)) { throw "Exact Release MinGW image missing: $toolchainImage; output: $toolchainOutput" }
+            Write-Output "Verified Release MinGW image: $toolchainImage"
             $snoretoastTarget = '0.7.0'
-            $snoretoastCommon = @(
-              '--target', $snoretoastTarget,
-              '--ignoreInstalled',
-              '--ci-mode',
-              '--buildtype', 'Release',
-              '--options', '[Compile]Jobs=2',
-              '--options', '[CodeSigning]Enabled=False'
-            )
-            Write-Output "Preparing Release SnoreToast image for target $snoretoastTarget"
+            $snoretoastCommon = @('--target',$snoretoastTarget,'--ignoreInstalled','--ci-mode','--buildtype','Release','--options','[Compile]Jobs=2','--options','[CodeSigning]Enabled=False')
             craft @($snoretoastCommon + @('dev-utils/snoretoast'))
             if ($LASTEXITCODE -ne 0) { throw "Release SnoreToast image creation failed with exit $LASTEXITCODE" }
-            $actualSnoretoastOutput = craft @($snoretoastCommon + @('--get', 'imageDir()', 'dev-utils/snoretoast')) | Out-String
-            $actualSnoretoastExit = $LASTEXITCODE
-            $snoretoastPathMatches = [regex]::Matches(
-              $actualSnoretoastOutput,
-              '(?i)[A-Z]:\\_\\[A-Za-z0-9_-]+\\image-Release-0\.7\.0'
-            )
-            $snoretoastPaths = @($snoretoastPathMatches | ForEach-Object { $_.Value } | Select-Object -Unique)
-            if ($actualSnoretoastExit -ne 0 -or $snoretoastPaths.Count -ne 1) {
-              throw "Craft did not return exactly one isolated Release SnoreToast image path. Matches: $($snoretoastPaths -join ', '); output: $actualSnoretoastOutput"
+            $snoretoastOutput = craft @($snoretoastCommon + @('--get','imageDir()','dev-utils/snoretoast')) | Out-String
+            $snoretoastExit = $LASTEXITCODE
+            $snoretoastMatches = [regex]::Matches($snoretoastOutput,'(?i)[A-Z]:\\_\\[A-Za-z0-9_-]+\\image-Release-0\.7\.0')
+            $snoretoastPaths = @($snoretoastMatches | ForEach-Object { $_.Value } | Select-Object -Unique)
+            if ($snoretoastExit -ne 0 -or $snoretoastPaths.Count -ne 1) { throw "Expected exactly one Release SnoreToast image path, found $($snoretoastPaths.Count): $snoretoastOutput" }
+            $snoretoastImage = $snoretoastPaths[0]
+            $snoretoastLeaf = Split-Path -Leaf ([IO.Path]::GetFullPath($snoretoastImage).TrimEnd('\'))
+            if (-not (Test-Path -LiteralPath $snoretoastImage -PathType Container) -or $snoretoastLeaf -ne 'image-Release-0.7.0' -or -not ([IO.Path]::GetFullPath($snoretoastImage).StartsWith('D:\_\',[StringComparison]::OrdinalIgnoreCase))) {
+              throw "Unexpected Release SnoreToast image path: $snoretoastImage"
             }
-            $actualSnoretoastImage = $snoretoastPaths[0]
-            $actualSnoretoastLeaf = Split-Path -Leaf ([System.IO.Path]::GetFullPath($actualSnoretoastImage).TrimEnd('\'))
-            if (-not (Test-Path -LiteralPath $actualSnoretoastImage -PathType Container) -or
-                $actualSnoretoastLeaf -ne 'image-Release-0.7.0' -or
-                -not ([System.IO.Path]::GetFullPath($actualSnoretoastImage).StartsWith('D:\_\', [System.StringComparison]::OrdinalIgnoreCase))) {
-              throw "Craft did not create the exact isolated Release SnoreToast image: $actualSnoretoastImage"
-            }
-            Write-Output "Verified exact Release SnoreToast image: $actualSnoretoastImage"
-            # Let Craft report the exact missing image path, then alias only the known
-            # base MinGW path to the verified 14.2.0-2 image. The first package attempt
-            # fails before writing output when this compatibility alias is needed.
-            $packageArgs = $common + @('--package', 'kdenlive')
+            Write-Output "Verified Release SnoreToast image: $snoretoastImage"
+            $portableCommon = $common + @('--options','[Packager]PackageType=CreateArchivePackager')
+            $packageArgs = $portableCommon + @('--package','kdenlive')
             $packageOutput = craft @($packageArgs) 2>&1 | Out-String
             $packageExit = $LASTEXITCODE
             if ($packageOutput) { Write-Output $packageOutput }
             if ($packageExit -ne 0) {
-              $missingImageMatch = [regex]::Match(
-                $packageOutput,
-                '(?im)^image directory (?<path>\S+) does not exist!'
-              )
-              if (-not $missingImageMatch.Success) {
-                throw "Kdenlive packaging failed with exit $packageExit and no recognized MinGW image-path diagnostic"
+              $missingMatch = [regex]::Match($packageOutput,'(?im)^image directory (?<path>\S+) does not exist!')
+              if (-not $missingMatch.Success) { throw "Portable stage failed with exit $packageExit and no recognized missing-image diagnostic" }
+              $missingImage = [IO.Path]::GetFullPath($missingMatch.Groups['path'].Value).TrimEnd('\')
+              $actualToolchainFull = [IO.Path]::GetFullPath($toolchainImage).TrimEnd('\')
+              if ((Split-Path -Leaf $missingImage) -ne 'image-Release-14.2.0' -or (Split-Path -Leaf $actualToolchainFull) -ne 'image-Release-14.2.0-2') {
+                throw "Unexpected MinGW image alias request: $missingImage -> $actualToolchainFull"
               }
-              $missingImage = $missingImageMatch.Groups['path'].Value
-              $missingImageFull = [System.IO.Path]::GetFullPath($missingImage).TrimEnd('\')
-              $actualToolchainFull = [System.IO.Path]::GetFullPath($actualToolchainImage).TrimEnd('\')
-              if ((Split-Path -Leaf $missingImageFull) -ne 'image-Release-14.2.0' -or
-                  (Split-Path -Leaf $actualToolchainFull) -ne 'image-Release-14.2.0-2') {
-                throw "Craft requested an unexpected image alias: $missingImageFull -> $actualToolchainFull"
-              }
-              if (-not $missingImageFull.StartsWith('D:\_\', [System.StringComparison]::OrdinalIgnoreCase) -or
-                  -not $actualToolchainFull.StartsWith('D:\_\', [System.StringComparison]::OrdinalIgnoreCase)) {
-                throw "Refusing a Craft image alias outside the isolated D:\_ short-path root"
-              }
-              if (Test-Path -LiteralPath $missingImageFull) {
-                throw "Refusing to replace a pre-existing Craft image path: $missingImageFull"
-              }
-              $missingImageParent = Split-Path -Parent $missingImageFull
-              New-Item -ItemType Directory -Path $missingImageParent -Force | Out-Null
-              New-Item -ItemType Junction -Path $missingImageFull -Target $actualToolchainFull | Out-Null
-              $alias = Get-Item -LiteralPath $missingImageFull -Force
-              if (($alias.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
-                throw "Craft compatibility alias is not a junction: $missingImageFull"
-              }
-              Write-Output "Created verified temporary Craft target alias: $missingImageFull -> $actualToolchainFull"
+              if (-not $missingImage.StartsWith('D:\_\',[StringComparison]::OrdinalIgnoreCase) -or -not $actualToolchainFull.StartsWith('D:\_\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing MinGW alias outside isolated Craft ShortPath' }
+              if (Test-Path -LiteralPath $missingImage) { throw "Refusing to replace pre-existing image path: $missingImage" }
+              $missingParent = Split-Path -Parent $missingImage
+              New-Item -ItemType Directory -Path $missingParent -Force | Out-Null
+              New-Item -ItemType Junction -Path $missingImage -Target $actualToolchainFull | Out-Null
+              $alias = Get-Item -LiteralPath $missingImage -Force
+              if (($alias.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { throw "Craft compatibility alias is not a junction: $missingImage" }
+              Write-Output "Created verified temporary MinGW image alias: $missingImage -> $actualToolchainFull"
               $packageOutput = craft @($packageArgs) 2>&1 | Out-String
               $packageExit = $LASTEXITCODE
               if ($packageOutput) { Write-Output $packageOutput }
-              if ($packageExit -ne 0) {
-                throw "Kdenlive packaging failed after the verified MinGW path alias with exit $packageExit"
-              }
+              if ($packageExit -ne 0) { throw "CreateArchivePackager staging failed after the verified alias with exit $packageExit" }
             }
-            $packageDir = Join-Path $craftRoot 'tmp'
-            $installer = Get-ChildItem -LiteralPath $packageDir -Filter '*.exe' -File -Recurse |
-              Where-Object { $_.Name -match '(?i)kdenlive' } |
-              Sort-Object LastWriteTimeUtc -Descending |
-              Select-Object -First 1
-            if (-not $installer) { throw "No Kdenlive installer EXE found under $packageDir" }
-            $destination = Join-Path $artifacts 'kdenlive-26.12.0-windows-mingw-unsigned.exe'
-            Copy-Item -LiteralPath $installer.FullName -Destination $destination
-            $file = Get-Item -LiteralPath $destination
-            $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)" | Set-Content -LiteralPath (Join-Path $artifacts 'SHA256SUMS.txt') -Encoding ascii
-            $manifest = [ordered]@{
+            $buildRootOutput = craft @($portableCommon + @('--get','buildRoot()','kdenlive')) | Out-String
+            $buildRootExit = $LASTEXITCODE
+            $buildRootMatches = [regex]::Matches($buildRootOutput,'(?i)[A-Z]:\\[^\r\n]*?\\kde\\kdemultimedia\\kdenlive(?=\\|\s|$)')
+            $buildRoots = @($buildRootMatches | ForEach-Object { $_.Value.TrimEnd('\') } | Select-Object -Unique)
+            if ($buildRootExit -ne 0 -or $buildRoots.Count -ne 1) { throw "Could not resolve exactly one Craft buildRoot: $buildRootOutput" }
+            $buildRoot = [IO.Path]::GetFullPath($buildRoots[0])
+            if ((Split-Path -Leaf $buildRoot) -ne 'kdenlive' -or -not (Test-Path -LiteralPath $buildRoot -PathType Container)) { throw "Invalid Craft buildRoot: $buildRoot" }
+            $archiveDir = Join-Path $buildRoot 'archive'
+            if (-not (Test-Path -LiteralPath $archiveDir -PathType Container)) { throw "Invalid Craft archive staging directory: $archiveDir" }
+            $portableStage = Join-Path $artifacts 'portable-stage'
+            if (Test-Path -LiteralPath $portableStage) { throw "Refusing to reuse portable stage path: $portableStage" }
+            $portableName = 'Kdenlive-26.12.0-Windows-x64-Portable'
+            $portableRoot = Join-Path $portableStage $portableName
+            New-Item -ItemType Directory -Path $portableRoot | Out-Null
+            $stageEntries = @(Get-ChildItem -LiteralPath $archiveDir -Force)
+            if ($stageEntries.Count -eq 0) { throw "Craft archiveDir is empty: $archiveDir" }
+            $treeEntries = @(Get-ChildItem -LiteralPath $archiveDir -Recurse -Force)
+            if (@($treeEntries | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }).Count -gt 0) { throw 'Craft archiveDir contains a reparse point; refusing portable copy' }
+            foreach ($entry in $stageEntries) { Copy-Item -LiteralPath $entry.FullName -Destination $portableRoot -Recurse }
+            $exe = Join-Path $portableRoot 'bin\kdenlive.exe'
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Expected Kdenlive executable missing from portable stage: $exe" }
+            $portableFiles = @(Get-ChildItem -LiteralPath $portableRoot -File -Recurse -Force | ForEach-Object {
+              $relative = $_.FullName.Substring($portableRoot.TrimEnd([IO.Path]::DirectorySeparatorChar).Length+1).Replace('\','/')
+              [ordered]@{ path=$relative; sizeBytes=[int64]$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+            } | Sort-Object path)
+            if ($portableFiles.Count -eq 0) { throw 'Portable stage has no files' }
+            $stageManifest = [ordered]@{
+              schemaVersion = 1
+              product = 'Kdenlive 26.12.0 Windows x64 Portable'
+              portableRoot = $portableName
               kdenliveCommit = '21698b5ea67adb8276dc8223ed6d448bcde3750e'
               craftCommit = 'c36b04b18e2b1b36744e8695852c8c07a375545d'
-              craftTarget = $target
-              nsisTarget = $nsisTarget
               buildType = 'Release'
-              packageDependencyBuildType = 'Release'
-              toolchainTarget = $toolchainTarget
-              signing = $false
-              installer = $file.Name
-              sizeBytes = [int64]$file.Length
-              sha256 = $hash
-              createdUtc = [DateTime]::UtcNow.ToString('o')
               runnerImage = $env:ImageOS
               runnerImageVersion = $env:ImageVersion
+              files = $portableFiles
             }
-            $manifest | ConvertTo-Json -Depth 5 |
-              Set-Content -LiteralPath (Join-Path $artifacts 'build-manifest.json') -Encoding utf8
-            Write-Output ($manifest | ConvertTo-Json -Depth 5)
+            [IO.File]::WriteAllText((Join-Path $portableStage 'portable-stage-manifest.json'),($stageManifest | ConvertTo-Json -Depth 7),[Text.UTF8Encoding]::new($false))
+            $totalBytes = ($portableFiles | Measure-Object -Property sizeBytes -Sum).Sum
+            Write-Output "Portable stage ready: files=$($portableFiles.Count), bytes=$totalBytes, root=$portableRoot"
           } finally {
             Stop-Transcript | Out-Null
           }
 
-      - name: Upload D01 logs and installer (one-day retention)
+      - name: Upload portable runtime stage before ZIP packaging
+        if: ${{ success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d01-kdenlive-portable-stage
+          path: desktop-build/d01/artifacts/portable-stage/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Preserve build logs even when staging fails
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: d01-kdenlive-26.12.0-unsigned
-          path: |
-            desktop-build/d01/artifacts/**
-            desktop-build/d01/logs/**
+          name: d01-kdenlive-build-logs
+          path: desktop-build/d01/logs/
           if-no-files-found: warn
           retention-days: 1
+  package-portable:
+    name: Package and verify portable ZIP
+    needs: build-portable
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Checkout D01 package validator
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Download preserved portable stage
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: d01-kdenlive-portable-stage
+          path: desktop-build/d01/stage
+
+      - name: Package ZIP, verify hashes, extract and smoke-test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = Join-Path $env:GITHUB_WORKSPACE 'desktop-build\d01'
+          $stageRoot = Join-Path $workspace 'stage'
+          $output = Join-Path $workspace 'artifacts\final'
+          $smoke = Join-Path $env:RUNNER_TEMP 'D01 portable acceptance with spaces'
+          $helper = Join-Path $env:GITHUB_WORKSPACE '.github\scripts\d01-package-portable.ps1'
+          & $helper -StageRoot $stageRoot -OutputDirectory $output -SmokeDirectory $smoke
+          if (-not (Test-Path -LiteralPath (Join-Path $output 'Kdenlive-26.12.0-Windows-x64-Portable.zip') -PathType Leaf)) { throw 'Portable ZIP missing after packager completed' }
+
+      - name: Upload portable ZIP and manifests
+        if: ${{ success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d01-kdenlive-26.12.0-windows-x64-portable
+          path: desktop-build/d01/artifacts/final/
+          if-no-files-found: error
+          retention-days: 1
+

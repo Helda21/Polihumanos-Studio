@@ -130,7 +130,7 @@ jobs:
             if (-not (Get-Command craft -ErrorAction SilentlyContinue)) {
               throw 'Craft command was not provided by the isolated Craft environment'
             }
-                        $settingsPath = Join-Path $craftRoot 'etc\CraftSettings.ini'
+            $settingsPath = Join-Path $craftRoot 'etc\CraftSettings.ini'
             $usedDriveLetters = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name.ToUpperInvariant() })
             $availableShortPathDrive = @('Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q') |
               Where-Object { $_ -notin $usedDriveLetters } |
@@ -138,81 +138,18 @@ jobs:
             if (-not $availableShortPathDrive) {
               throw 'No unused drive letter is available for Craft ShortPath'
             }
-            $settingsText = Get-Content -LiteralPath $settingsPath -Raw
-            $drivePattern = '(?m)^\s*#?\s*DriveLetter\s*='
-            if ($settingsText -notmatch $drivePattern) {
-              throw 'CraftSettings.ini is missing the ShortPath DriveLetter setting'
+            $settingsText = [System.IO.File]::ReadAllText($settingsPath)
+            $driveSetting = "DriveLetter = $($availableShortPathDrive):/"
+            if (-not $settingsText.Contains('#DriveLetter = Z:/')) {
+              throw 'CraftSettings.ini does not contain the reviewed default ShortPath entry'
             }
-            $settingsText = [regex]::Replace(
-              $settingsText,
-              '(?m)^\s*#?\s*DriveLetter\s*=.*            $common = @(
-              '--target', $target,
-              '--ci-mode',
-              '--buildtype', 'Release',
-              '--options', '[Compile]Jobs=2',
-              '--options', '[CodeSigning]Enabled=False',
-              '--options', "kdenlive.srcDir=$source\src"
-            )
-            Write-Output "Craft target: $target"
-            Write-Output "Source directory: $source\src"
-            Write-Output 'Installing required dependencies through Craft binary cache when available'
-            craft @($common + @('--install-deps', 'kdenlive'))
-            if ($LASTEXITCODE -ne 0) { throw "Craft dependency installation failed with exit $LASTEXITCODE" }
-            Write-Output 'Building pinned Kdenlive source'
-            craft @($common + @('--no-cache', 'kdenlive'))
-            if ($LASTEXITCODE -ne 0) { throw "Kdenlive build failed with exit $LASTEXITCODE" }
-            Write-Output 'Preparing unsigned Windows package (no signing or release)'
-            craft @($common + @('--update', 'nsis'))
-            if ($LASTEXITCODE -ne 0) { throw "NSIS preparation failed with exit $LASTEXITCODE" }
-            craft @($common + @('--package', 'kdenlive'))
-            if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
-            $packageDir = Join-Path $craftRoot 'tmp'
-            $installer = Get-ChildItem -LiteralPath $packageDir -Filter '*.exe' -File -Recurse |
-              Where-Object { $_.Name -match '(?i)kdenlive' } |
-              Sort-Object LastWriteTimeUtc -Descending |
-              Select-Object -First 1
-            if (-not $installer) { throw "No Kdenlive installer EXE found under $packageDir" }
-            $destination = Join-Path $artifacts 'kdenlive-26.12.0-windows-mingw-unsigned.exe'
-            Copy-Item -LiteralPath $installer.FullName -Destination $destination
-            $file = Get-Item -LiteralPath $destination
-            $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)" | Set-Content -LiteralPath (Join-Path $artifacts 'SHA256SUMS.txt') -Encoding ascii
-            $manifest = [ordered]@{
-              kdenliveCommit = '21698b5ea67adb8276dc8223ed6d448bcde3750e'
-              craftCommit = 'c36b04b18e2b1b36744e8695852c8c07a375545d'
-              craftTarget = $target
-              buildType = 'Release'
-              signing = $false
-              installer = $file.Name
-              sizeBytes = [int64]$file.Length
-              sha256 = $hash
-              createdUtc = [DateTime]::UtcNow.ToString('o')
-              runnerImage = $env:ImageOS
-              runnerImageVersion = $env:ImageVersion
+            $settingsText = $settingsText.Replace('#DriveLetter = Z:/', $driveSetting)
+            if (-not $settingsText.Contains($driveSetting)) {
+              throw 'Could not configure Craft ShortPath DriveLetter'
             }
-            $manifest | ConvertTo-Json -Depth 5 |
-              Set-Content -LiteralPath (Join-Path $artifacts 'build-manifest.json') -Encoding utf8
-            Write-Output ($manifest | ConvertTo-Json -Depth 5)
-          } finally {
-            Stop-Transcript | Out-Null
-          }
-
-      - name: Upload D01 logs and installer (one-day retention)
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: d01-kdenlive-26.12.0-unsigned
-          path: |
-            desktop-build/d01/artifacts/**
-            desktop-build/d01/logs/**
-          if-no-files-found: warn
-          retention-days: 1
-,
-              "DriveLetter = $($availableShortPathDrive):/",
-              1
-            )
             [System.IO.File]::WriteAllText($settingsPath, $settingsText, [System.Text.UTF8Encoding]::new($false))
             Write-Output "Craft ShortPath drive configured: $($availableShortPathDrive):/"
+            $target = '26.12.0'
             $common = @(
               '--target', $target,
               '--ci-mode',

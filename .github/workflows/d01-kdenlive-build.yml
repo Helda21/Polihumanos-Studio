@@ -188,9 +188,9 @@ jobs:
               '--options', '[Compile]Jobs=2',
               '--options', '[CodeSigning]Enabled=False'
             )
-            Write-Output "Preparing Release MinGW runtime images for target $toolchainTarget"
-            craft @($toolchainCommon + @('--install-deps', 'dev-utils/mingw-w64'))
-            if ($LASTEXITCODE -ne 0) { throw "Release MinGW runtime preparation failed with exit $LASTEXITCODE" }
+            Write-Output "Preparing Release MinGW toolchain image for target $toolchainTarget"
+            craft @($toolchainCommon + @('dev-utils/mingw-w64'))
+            if ($LASTEXITCODE -ne 0) { throw "Release MinGW package image creation failed with exit $LASTEXITCODE" }
             craft @($common + @('--package', 'kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
             $packageDir = Join-Path $craftRoot 'tmp'

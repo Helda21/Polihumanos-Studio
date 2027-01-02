@@ -200,6 +200,32 @@ jobs:
               throw "Craft did not create the exact Release MinGW image. Parsed path: $actualToolchainImage; output: $actualToolchainOutput"
             }
             Write-Output "Verified exact Release MinGW image: $actualToolchainImage"
+            # The dependency pass installs SnoreToast as MinSizeRel, but Kdenlive's
+            # Release NSIS package requires the matching Release image. Re-stage the
+            # exact pinned dependency as Release instead of aliasing build types.
+            $snoretoastTarget = '0.7.0'
+            $snoretoastCommon = @(
+              '--target', $snoretoastTarget,
+              '--ignoreInstalled',
+              '--ci-mode',
+              '--buildtype', 'Release',
+              '--options', '[Compile]Jobs=2',
+              '--options', '[CodeSigning]Enabled=False'
+            )
+            Write-Output "Preparing Release SnoreToast image for target $snoretoastTarget"
+            craft @($snoretoastCommon + @('dev-utils/snoretoast'))
+            if ($LASTEXITCODE -ne 0) { throw "Release SnoreToast image creation failed with exit $LASTEXITCODE" }
+            $actualSnoretoastOutput = craft @($snoretoastCommon + @('--get', 'imageDir()', 'dev-utils/snoretoast')) | Out-String
+            $actualSnoretoastExit = $LASTEXITCODE
+            $actualSnoretoastImage = ($actualSnoretoastOutput -split '\\r?\\n' |
+              Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
+            if ($actualSnoretoastExit -ne 0 -or
+                -not (Test-Path -LiteralPath $actualSnoretoastImage -PathType Container) -or
+                (Split-Path -Leaf ([System.IO.Path]::GetFullPath($actualSnoretoastImage).TrimEnd('\\')) -ne 'image-Release-0.7.0') -or
+                -not ([System.IO.Path]::GetFullPath($actualSnoretoastImage).StartsWith('D:\\_\\', [System.StringComparison]::OrdinalIgnoreCase))) {
+              throw "Craft did not create the exact isolated Release SnoreToast image. Parsed path: $actualSnoretoastImage; output: $actualSnoretoastOutput"
+            }
+            Write-Output "Verified exact Release SnoreToast image: $actualSnoretoastImage"
             # Let Craft report the exact missing image path, then alias only the known
             # base MinGW path to the verified 14.2.0-2 image. The first package attempt
             # fails before writing output when this compatibility alias is needed.

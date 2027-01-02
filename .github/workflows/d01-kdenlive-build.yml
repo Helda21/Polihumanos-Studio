@@ -192,45 +192,50 @@ jobs:
             Write-Output "Preparing Release MinGW toolchain image for target $toolchainTarget"
             craft @($toolchainCommon + @('dev-utils/mingw-w64'))
             if ($LASTEXITCODE -ne 0) { throw "Release MinGW package image creation failed with exit $LASTEXITCODE" }
-            # Kdenlive's packager expects the blueprint's base MinGW target path (14.2.0),
-            # while the available runtime image is pinned to the concrete cache target (14.2.0-2).
-            $packagerToolchainTarget = '14.2.0'
-            $expectedImageQueryCommon = @(
-              '--target', $packagerToolchainTarget,
-              '--ci-mode',
-              '--buildtype', 'Release',
-              '-q',
-              '--get', 'imageDir()'
-            )
-            $expectedToolchainOutput = craft @($expectedImageQueryCommon + @('dev-utils/mingw-w64')) | Out-String
-            $expectedToolchainExit = $LASTEXITCODE
-            $expectedToolchainImage = ($expectedToolchainOutput -split '\r?\n' |
-              Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
-            if ($expectedToolchainExit -ne 0 -or -not $expectedToolchainImage) {
-              throw "Could not resolve the expected Release MinGW image path from Craft output: $expectedToolchainOutput"
+            # Let Craft report the exact missing image path, then alias only the known
+            # base MinGW path to the verified 14.2.0-2 image. The first package attempt
+            # fails before writing output when this compatibility alias is needed.
+            $packageArgs = $common + @('--package', 'kdenlive')
+            $packageOutput = craft @($packageArgs) 2>&1 | Out-String
+            $packageExit = $LASTEXITCODE
+            if ($packageOutput) { Write-Output $packageOutput }
+            if ($packageExit -ne 0) {
+              $missingImageMatch = [regex]::Match(
+                $packageOutput,
+                '(?im)^image directory (?<path>\S+) does not exist!'
+              )
+              if (-not $missingImageMatch.Success) {
+                throw "Kdenlive packaging failed with exit $packageExit and no recognized MinGW image-path diagnostic"
+              }
+              $missingImage = $missingImageMatch.Groups['path'].Value
+              $missingImageFull = [System.IO.Path]::GetFullPath($missingImage).TrimEnd('\')
+              $actualToolchainFull = [System.IO.Path]::GetFullPath($actualToolchainImage).TrimEnd('\')
+              if ((Split-Path -Leaf $missingImageFull) -ne 'image-Release-14.2.0' -or
+                  (Split-Path -Leaf $actualToolchainFull) -ne 'image-Release-14.2.0-2') {
+                throw "Craft requested an unexpected image alias: $missingImageFull -> $actualToolchainFull"
+              }
+              if (-not $missingImageFull.StartsWith('D:\_\', [System.StringComparison]::OrdinalIgnoreCase) -or
+                  -not $actualToolchainFull.StartsWith('D:\_\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Refusing a Craft image alias outside the isolated D:\_ short-path root"
+              }
+              if (Test-Path -LiteralPath $missingImageFull) {
+                throw "Refusing to replace a pre-existing Craft image path: $missingImageFull"
+              }
+              $missingImageParent = Split-Path -Parent $missingImageFull
+              New-Item -ItemType Directory -Path $missingImageParent -Force | Out-Null
+              New-Item -ItemType Junction -Path $missingImageFull -Target $actualToolchainFull | Out-Null
+              $alias = Get-Item -LiteralPath $missingImageFull -Force
+              if (($alias.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+                throw "Craft compatibility alias is not a junction: $missingImageFull"
+              }
+              Write-Output "Created verified temporary Craft target alias: $missingImageFull -> $actualToolchainFull"
+              $packageOutput = craft @($packageArgs) 2>&1 | Out-String
+              $packageExit = $LASTEXITCODE
+              if ($packageOutput) { Write-Output $packageOutput }
+              if ($packageExit -ne 0) {
+                throw "Kdenlive packaging failed after the verified MinGW path alias with exit $packageExit"
+              }
             }
-            $actualToolchainOutput = craft @($toolchainCommon + @('--get', 'imageDir()', 'dev-utils/mingw-w64')) | Out-String
-            $actualToolchainExit = $LASTEXITCODE
-            $actualToolchainImage = ($actualToolchainOutput -split '\r?\n' |
-              Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
-            if ($actualToolchainExit -ne 0 -or -not (Test-Path -LiteralPath $actualToolchainImage -PathType Container)) {
-              throw "Craft did not create the exact Release MinGW image. Parsed path: $actualToolchainImage; output: $actualToolchainOutput"
-            }
-            Write-Output "Verified exact Release MinGW image: $actualToolchainImage"
-            $expectedToolchainFull = [System.IO.Path]::GetFullPath($expectedToolchainImage).TrimEnd('\')
-            $actualToolchainFull = [System.IO.Path]::GetFullPath($actualToolchainImage).TrimEnd('\')
-            if ([string]::Equals($expectedToolchainFull, $actualToolchainFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-              Write-Output "Craft expected and actual Release MinGW image paths match: $actualToolchainFull"
-            } elseif (-not (Test-Path -LiteralPath $expectedToolchainImage)) {
-              $expectedParent = Split-Path -Parent $expectedToolchainImage
-              New-Item -ItemType Directory -Path $expectedParent -Force | Out-Null
-              New-Item -ItemType Junction -Path $expectedToolchainImage -Target $actualToolchainImage | Out-Null
-              Write-Output "Created temporary Craft target alias: $expectedToolchainImage -> $actualToolchainImage"
-            } else {
-              throw "Refusing to replace pre-existing Craft toolchain image path: $expectedToolchainImage"
-            }
-            craft @($common + @('--package', 'kdenlive'))
-            if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
             $packageDir = Join-Path $craftRoot 'tmp'
             $installer = Get-ChildItem -LiteralPath $packageDir -Filter '*.exe' -File -Recurse |
               Where-Object { $_.Name -match '(?i)kdenlive' } |

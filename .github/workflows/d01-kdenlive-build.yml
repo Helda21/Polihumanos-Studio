@@ -226,8 +226,9 @@ jobs:
               throw "Craft did not return exactly one isolated Release SnoreToast image path. Matches: $($snoretoastPaths -join ', '); output: $actualSnoretoastOutput"
             }
             $actualSnoretoastImage = $snoretoastPaths[0]
+            $actualSnoretoastLeaf = Split-Path -Leaf ([System.IO.Path]::GetFullPath($actualSnoretoastImage).TrimEnd('\'))
             if (-not (Test-Path -LiteralPath $actualSnoretoastImage -PathType Container) -or
-                (Split-Path -Leaf ([System.IO.Path]::GetFullPath($actualSnoretoastImage).TrimEnd('\')) -ne 'image-Release-0.7.0') -or
+                $actualSnoretoastLeaf -ne 'image-Release-0.7.0' -or
                 -not ([System.IO.Path]::GetFullPath($actualSnoretoastImage).StartsWith('D:\_\', [System.StringComparison]::OrdinalIgnoreCase))) {
               throw "Craft did not create the exact isolated Release SnoreToast image: $actualSnoretoastImage"
             }

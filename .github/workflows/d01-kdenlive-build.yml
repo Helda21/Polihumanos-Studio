@@ -1,0 +1,191 @@
+name: D01 Kdenlive 26.12.0 baseline build
+
+on:
+  push:
+    branches:
+      - codex/d01-kdenlive-build
+    paths:
+      - .github/workflows/d01-kdenlive-build.yml
+
+permissions:
+  contents: none
+
+concurrency:
+  group: d01-kdenlive-26-12-baseline
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Craft MinGW build (public baseline only)
+    runs-on: windows-2025
+    timeout-minutes: 350
+    steps:
+      - name: Prepare isolated D01 workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'desktop-build\d01'
+          $source = Join-Path $root 'kdenlive-source'
+          $craftSource = Join-Path $root 'craft-source'
+          $craftRoot = Join-Path $root 'craft-root'
+          $logs = Join-Path $root 'logs'
+          $artifacts = Join-Path $root 'artifacts'
+          foreach ($path in @($root, $source, $craftSource, $craftRoot, $logs, $artifacts)) {
+            if (Test-Path -LiteralPath $path) {
+              throw "Refusing to reuse a pre-existing D01 path: $path"
+            }
+          }
+          New-Item -ItemType Directory -Path $root, $logs, $artifacts | Out-Null
+          $driveName = ([System.IO.Path]::GetPathRoot($root)).Substring(0, 1)
+          $drive = Get-PSDrive -Name $driveName
+          $preflight = [ordered]@{
+            workspace = $root
+            runnerImage = $env:ImageOS
+            runnerImageVersion = $env:ImageVersion
+            availableBytesAtStart = [int64]$drive.Free
+            sourceCheckout = 'KDE/kdenlive v26.12.0 only'
+            studioCheckout = $false
+            secretsUsed = $false
+            signing = $false
+            release = $false
+          }
+          $preflight | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $logs 'runner-preflight.json') -Encoding utf8
+          Write-Output ($preflight | ConvertTo-Json -Depth 4)
+
+      - name: Fetch and verify exact Kdenlive source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'desktop-build\d01'
+          $source = Join-Path $root 'kdenlive-source'
+          git clone --depth 1 --single-branch --branch v26.12.0 https://github.com/KDE/kdenlive.git $source
+          if ($LASTEXITCODE -ne 0) { throw "Kdenlive shallow clone failed with exit $LASTEXITCODE" }
+          $head = (git -C $source rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the Kdenlive checkout HEAD' }
+          if ($head -ne '21698b5ea67adb8276dc8223ed6d448bcde3750e') {
+            throw "Unexpected Kdenlive HEAD: $head"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $source 'src\CMakeLists.txt'))) {
+            throw 'Expected Kdenlive src\CMakeLists.txt is missing'
+          }
+          "Kdenlive HEAD: $head" | Tee-Object -FilePath (Join-Path $root 'logs\source-verification.txt')
+
+      - name: Fetch and verify pinned KDE Craft
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'desktop-build\d01'
+          $craftSource = Join-Path $root 'craft-source'
+          git clone --depth 1 --single-branch --branch master https://github.com/KDE/craft.git $craftSource
+          if ($LASTEXITCODE -ne 0) { throw "KDE Craft clone failed with exit $LASTEXITCODE" }
+          $head = (git -C $craftSource rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the Craft checkout HEAD' }
+          if ($head -ne 'c36b04b18e2b1b36744e8695852c8c07a375545d') {
+            throw "Craft master changed since review; expected pinned commit c36b04b18e2b1b36744e8695852c8c07a375545d but got $head"
+          }
+          "KDE Craft HEAD: $head" | Tee-Object -FilePath (Join-Path $root 'logs\craft-source-verification.txt')
+
+      - name: Bootstrap Craft with MinGW in D01 workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'desktop-build\d01'
+          $craftSource = Join-Path $root 'craft-source'
+          $craftRoot = Join-Path $root 'craft-root'
+          $logs = Join-Path $root 'logs'
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          $answersPath = Join-Path $logs 'craft-bootstrap-input.txt'
+          $bootstrapLog = Join-Path $logs 'craft-bootstrap.log'
+          $nl = [System.Environment]::NewLine
+          [System.IO.File]::WriteAllText($answersPath, ('0' + $nl + $nl + '1' + $nl + '1' + $nl), [System.Text.UTF8Encoding]::new($false))
+          $bootstrapArgs = @('--prefix', $craftRoot, '--branch', 'c36b04b18e2b1b36744e8695852c8c07a375545d', '--localDev', $craftSource)
+          Get-Content -LiteralPath $answersPath -Raw | & $python (Join-Path $craftSource 'setup\CraftBootstrap.py') @bootstrapArgs 2>&1 | Tee-Object -FilePath $bootstrapLog
+          if ($LASTEXITCODE -ne 0) { throw "Craft bootstrap failed with exit $LASTEXITCODE" }
+          $settings = Join-Path $craftRoot 'etc\CraftSettings.ini'
+          if (-not (Test-Path -LiteralPath $settings)) { throw 'CraftSettings.ini was not created' }
+          $settingsText = Get-Content -LiteralPath $settings -Raw
+          if ($settingsText -notmatch '(?m)^ABI\s*=\s*windows-gcc-x86_64\s*$') {
+            throw 'Craft did not select the reviewed MinGW ABI windows-gcc-x86_64'
+          }
+          ('Craft root: ' + $craftRoot + $nl + 'MinGW ABI verified: windows-gcc-x86_64') |
+            Set-Content -LiteralPath (Join-Path $logs 'craft-bootstrap-verification.txt') -Encoding utf8
+
+      - name: Build and package unsigned Kdenlive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'desktop-build\d01'
+          $source = Join-Path $root 'kdenlive-source'
+          $craftRoot = Join-Path $root 'craft-root'
+          $logs = Join-Path $root 'logs'
+          $artifacts = Join-Path $root 'artifacts'
+          $transcript = Join-Path $logs 'craft-build-transcript.txt'
+          Start-Transcript -LiteralPath $transcript -Force | Out-Null
+          try {
+            . (Join-Path $craftRoot 'craft\craftenv.ps1')
+            if (-not (Get-Command craft -ErrorAction SilentlyContinue)) {
+              throw 'Craft command was not provided by the isolated Craft environment'
+            }
+            $target = 'windows-gcc-x86_64'
+            $common = @(
+              '--target', $target,
+              '--ci-mode',
+              '--buildtype', 'Release',
+              '--options', '[Compile]Jobs=2',
+              '--options', '[CodeSigning]Enabled=False',
+              '--options', "kdenlive.srcDir=$source\src"
+            )
+            Write-Output "Craft target: $target"
+            Write-Output "Source directory: $source\src"
+            Write-Output 'Installing required dependencies through Craft binary cache when available'
+            craft @($common + @('--install-deps', 'kdenlive'))
+            if ($LASTEXITCODE -ne 0) { throw "Craft dependency installation failed with exit $LASTEXITCODE" }
+            Write-Output 'Building pinned Kdenlive source'
+            craft @($common + @('--no-cache', 'kdenlive'))
+            if ($LASTEXITCODE -ne 0) { throw "Kdenlive build failed with exit $LASTEXITCODE" }
+            Write-Output 'Preparing unsigned Windows package (no signing or release)'
+            craft @($common + @('--update', 'nsis'))
+            if ($LASTEXITCODE -ne 0) { throw "NSIS preparation failed with exit $LASTEXITCODE" }
+            craft @($common + @('--package', 'kdenlive'))
+            if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
+            $packageDir = Join-Path $craftRoot 'tmp'
+            $installer = Get-ChildItem -LiteralPath $packageDir -Filter '*.exe' -File -Recurse |
+              Where-Object { $_.Name -match '(?i)kdenlive' } |
+              Sort-Object LastWriteTimeUtc -Descending |
+              Select-Object -First 1
+            if (-not $installer) { throw "No Kdenlive installer EXE found under $packageDir" }
+            $destination = Join-Path $artifacts 'kdenlive-26.12.0-windows-mingw-unsigned.exe'
+            Copy-Item -LiteralPath $installer.FullName -Destination $destination
+            $file = Get-Item -LiteralPath $destination
+            $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)" | Set-Content -LiteralPath (Join-Path $artifacts 'SHA256SUMS.txt') -Encoding ascii
+            $manifest = [ordered]@{
+              kdenliveCommit = '21698b5ea67adb8276dc8223ed6d448bcde3750e'
+              craftCommit = 'c36b04b18e2b1b36744e8695852c8c07a375545d'
+              craftTarget = $target
+              buildType = 'Release'
+              signing = $false
+              installer = $file.Name
+              sizeBytes = [int64]$file.Length
+              sha256 = $hash
+              createdUtc = [DateTime]::UtcNow.ToString('o')
+              runnerImage = $env:ImageOS
+              runnerImageVersion = $env:ImageVersion
+            }
+            $manifest | ConvertTo-Json -Depth 5 |
+              Set-Content -LiteralPath (Join-Path $artifacts 'build-manifest.json') -Encoding utf8
+            Write-Output ($manifest | ConvertTo-Json -Depth 5)
+          } finally {
+            Stop-Transcript | Out-Null
+          }
+
+      - name: Upload D01 logs and installer (one-day retention)
+        if: \${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d01-kdenlive-26.12.0-unsigned
+          path: |
+            desktop-build/d01/artifacts/**
+            desktop-build/d01/logs/**
+          if-no-files-found: warn
+          retention-days: 1

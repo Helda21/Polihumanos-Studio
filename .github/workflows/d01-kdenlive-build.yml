@@ -178,7 +178,18 @@ jobs:
             Write-Output "NSIS target: $nsisTarget"
             craft @($nsisCommon + @('--update', 'nsis'))
             if ($LASTEXITCODE -ne 0) { throw "NSIS preparation failed with exit $LASTEXITCODE" }
-            craft @($common + @('--package', 'kdenlive'))
+            # Craft's runtime dependency images for MinGW are installed as MinSizeRel.
+            # Package those dependency images with the same type, while the app remains Release.
+            $packageCommon = @(
+              '--target', $target,
+              '--ci-mode',
+              '--buildtype', 'MinSizeRel',
+              '--options', '[Compile]Jobs=2',
+              '--options', '[CodeSigning]Enabled=False',
+              '--options', "kdenlive.srcDir=$source"
+            )
+            Write-Output 'Packaging dependency images with Craft MinSizeRel'
+            craft @($packageCommon + @('--package', 'kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
             $packageDir = Join-Path $craftRoot 'tmp'
             $installer = Get-ChildItem -LiteralPath $packageDir -Filter '*.exe' -File -Recurse |
@@ -197,6 +208,7 @@ jobs:
               craftTarget = $target
               nsisTarget = $nsisTarget
               buildType = 'Release'
+              packageDependencyBuildType = 'MinSizeRel'
               signing = $false
               installer = $file.Name
               sizeBytes = [int64]$file.Length

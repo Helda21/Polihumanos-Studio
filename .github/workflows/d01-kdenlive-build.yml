@@ -183,6 +183,7 @@ jobs:
             $toolchainTarget = '14.2.0-2'
             $toolchainCommon = @(
               '--target', $toolchainTarget,
+              '--ignoreInstalled',
               '--ci-mode',
               '--buildtype', 'Release',
               '--options', '[Compile]Jobs=2',
@@ -191,6 +192,14 @@ jobs:
             Write-Output "Preparing Release MinGW toolchain image for target $toolchainTarget"
             craft @($toolchainCommon + @('dev-utils/mingw-w64'))
             if ($LASTEXITCODE -ne 0) { throw "Release MinGW package image creation failed with exit $LASTEXITCODE" }
+            $previousDirectory = Get-Location
+            ci 'dev-utils/mingw-w64' $toolchainTarget
+            $toolchainImage = (Get-Location).Path
+            Set-Location $previousDirectory
+            if (-not (Test-Path -LiteralPath $toolchainImage -PathType Container)) {
+              throw "Craft did not create the expected Release MinGW image: $toolchainImage"
+            }
+            Write-Output "Verified Release MinGW image: $toolchainImage"
             craft @($common + @('--package', 'kdenlive'))
             if ($LASTEXITCODE -ne 0) { throw "Kdenlive packaging failed with exit $LASTEXITCODE" }
             $packageDir = Join-Path $craftRoot 'tmp'

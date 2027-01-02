@@ -217,13 +217,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Release SnoreToast image creation failed with exit $LASTEXITCODE" }
             $actualSnoretoastOutput = craft @($snoretoastCommon + @('--get', 'imageDir()', 'dev-utils/snoretoast')) | Out-String
             $actualSnoretoastExit = $LASTEXITCODE
-            $actualSnoretoastImage = ($actualSnoretoastOutput -split '\r?\n' |
-              Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
-            if ($actualSnoretoastExit -ne 0 -or
-                -not (Test-Path -LiteralPath $actualSnoretoastImage -PathType Container) -or
-                (Split-Path -Leaf ([System.IO.Path]::GetFullPath($actualSnoretoastImage).TrimEnd('\\')) -ne 'image-Release-0.7.0') -or
-                -not ([System.IO.Path]::GetFullPath($actualSnoretoastImage).StartsWith('D:\\_\\', [System.StringComparison]::OrdinalIgnoreCase))) {
-              throw "Craft did not create the exact isolated Release SnoreToast image. Parsed path: $actualSnoretoastImage; output: $actualSnoretoastOutput"
+            $snoretoastPathMatches = [regex]::Matches(
+              $actualSnoretoastOutput,
+              '(?i)[A-Z]:\\_\\[A-Za-z0-9_-]+\\image-Release-0\.7\.0'
+            )
+            $snoretoastPaths = @($snoretoastPathMatches | ForEach-Object { $_.Value } | Select-Object -Unique)
+            if ($actualSnoretoastExit -ne 0 -or $snoretoastPaths.Count -ne 1) {
+              throw "Craft did not return exactly one isolated Release SnoreToast image path. Matches: $($snoretoastPaths -join ', '); output: $actualSnoretoastOutput"
+            }
+            $actualSnoretoastImage = $snoretoastPaths[0]
+            if (-not (Test-Path -LiteralPath $actualSnoretoastImage -PathType Container) -or
+                (Split-Path -Leaf ([System.IO.Path]::GetFullPath($actualSnoretoastImage).TrimEnd('\')) -ne 'image-Release-0.7.0') -or
+                -not ([System.IO.Path]::GetFullPath($actualSnoretoastImage).StartsWith('D:\_\', [System.StringComparison]::OrdinalIgnoreCase))) {
+              throw "Craft did not create the exact isolated Release SnoreToast image: $actualSnoretoastImage"
             }
             Write-Output "Verified exact Release SnoreToast image: $actualSnoretoastImage"
             # Let Craft report the exact missing image path, then alias only the known
